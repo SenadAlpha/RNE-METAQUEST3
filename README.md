@@ -1,3 +1,6 @@
+**생각보다 구림. 근데 코드가 이렇게 긴 이유는 MR anchoring 기반 camera 연동과 다른것들 tutorial 보고 막 난리떠느라 늘어남... 최적화 안되어있음!**
+**UI도 구림. 이게 제일 큰 문제**
+
 # MR Manager / Execute structure
 
 `MRAppManager` -> 전체적으로 하는거
