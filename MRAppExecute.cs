@@ -1,9 +1,6 @@
 using UnityEngine;
 
-/// <summary>
-/// Frontend composition only. Product behavior stays in MRAppManager.
-/// Rebuild or replace this class to redesign UI without touching app logic.
-/// </summary>
+/// 기능 기반 사용 -> UX 고려
 public class MRAppExecute : MonoBehaviour
 {
     MRAppManager _manager;
