@@ -1,4 +1,5 @@
 using System;
+using Meta.XR;
 using Meta.XR.MRUtilityKit;
 using UnityEngine;
 
@@ -18,6 +19,17 @@ public class MRAppBootstrap : MonoBehaviour
         if (photoController == null) photoController = GetComponent<PhotoAnchorController>();
         if (textEditor == null) textEditor = GetComponent<TextEditorManager>();
 
+        if (GetComponent<MRPassthroughBootstrap>() == null)
+            gameObject.AddComponent<MRPassthroughBootstrap>();
+
+#if UNITY_EDITOR
+        // Passthrough Camera Access is Android/Quest only. Disable in Editor to avoid spam.
+        foreach (var cameraAccess in FindObjectsByType<PassthroughCameraAccess>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            cameraAccess.enabled = false;
+        }
+#endif
+
         captureManager.OnCaptureComplete += HandleImageCreated;
         scanner.OnScanComplete += HandleImageCreated;
         anchorManager.OnAnchorLoaded += RestoreLoadedAnchor;
@@ -31,14 +43,27 @@ public class MRAppBootstrap : MonoBehaviour
 
         if (mruk.Rooms.Count == 0)
         {
-            var result = await mruk.LoadSceneFromDevice(false);
+            // Request Scene Capture when room data is missing; wall placement depends on it.
+            var result = await mruk.LoadSceneFromDevice(true);
             Debug.Log($"[MRAppBootstrap] MRUK scene load: {result}");
         }
 
-        var runtimeUi = GetComponent<MRProductivityUI>();
-        if (runtimeUi == null)
-            runtimeUi = gameObject.AddComponent<MRProductivityUI>();
-        runtimeUi.Initialize(captureManager, scanner, anchorManager, photoController, textEditor);
+        // Manager owns behavior; Execute owns frontend composition.
+        // Keep the old prototype disabled if it exists in a saved scene.
+        var legacyUi = GetComponent<MRProductivityUI>();
+        if (legacyUi != null)
+            legacyUi.enabled = false;
+
+        var manager = GetComponent<MRAppManager>();
+        if (manager == null)
+            manager = gameObject.AddComponent<MRAppManager>();
+        manager.Initialize(captureManager, scanner, anchorManager, photoController, textEditor);
+
+        var execute = GetComponent<MRAppExecute>();
+        if (execute == null)
+            execute = gameObject.AddComponent<MRAppExecute>();
+        execute.Initialize(manager);
+        manager.AttachExecute(execute);
 
         await anchorManager.LoadAllAnchorsAsync();
     }

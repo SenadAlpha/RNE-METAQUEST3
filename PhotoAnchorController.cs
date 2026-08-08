@@ -18,17 +18,17 @@ public class PhotoAnchorController : MonoBehaviour
     {
         if (anchorManager == null)
             anchorManager = GetComponent<SpatialAnchorManager>();
+        if (unlitMaterial == null)
+            unlitMaterial = Resources.Load<Material>("MR/MRUnlit");
     }
 
     public MRNote ShowPreview(Texture2D tex, string imagePath = "")
     {
-        if (_previewQuad == null)
-        {
-            _previewQuad = CreatePhotoObject();
-            _previewQuad.name = "PhotoPreview";
-        }
+        // Every capture is a separate note. Never overwrite the previous photo.
+        _previewQuad = CreatePhotoObject();
+        _previewQuad.name = "PhotoPreview";
 
-        ApplyTexture(_previewQuad, tex);
+        ApplyTexture(_previewQuad, tex, true);
         var note = _previewQuad.GetComponent<MRNote>();
         note.InitializePhoto(imagePath);
         PlaceInFrontOfUser(_previewQuad.transform, 0.8f);
@@ -66,7 +66,7 @@ public class PhotoAnchorController : MonoBehaviour
     {
         var go = CreatePhotoObject();
         go.transform.SetPositionAndRotation(pos, rot);
-        ApplyTexture(go, tex);
+        ApplyTexture(go, tex, true);
         go.transform.localScale = new Vector3(widthMeters, widthMeters * ((float)tex.height / tex.width), 1f);
         return go;
     }
@@ -90,17 +90,20 @@ public class PhotoAnchorController : MonoBehaviour
         GameObject visual = CreatePhotoObject();
         visual.name = "RestoredPhoto";
         visual.transform.SetParent(anchorTransform, false);
-        ApplyTexture(visual, texture);
+        ApplyTexture(visual, texture, false);
         visual.transform.localScale = MRNote.ReadScale(payload, visual.transform.localScale);
         var note = visual.GetComponent<MRNote>();
         note.InitializePhoto(payload.imagePath);
+        note.RestoreVisualSettings(payload);
         OnPhotoCreated?.Invoke(note);
         return note;
     }
 
-    void ApplyTexture(GameObject go, Texture2D tex)
+    void ApplyTexture(GameObject go, Texture2D tex, bool cloneTexture)
     {
         var rend = go.GetComponent<Renderer>();
+        Texture2D displayTexture = cloneTexture ? Instantiate(tex) : tex;
+        displayTexture.name = $"{tex.name}_NoteCopy";
         Material mat;
         if (unlitMaterial != null)
         {
@@ -108,23 +111,22 @@ public class PhotoAnchorController : MonoBehaviour
         }
         else
         {
-            Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Texture");
-            mat = new Material(shader);
+            mat = MRMaterials.CreateUnlit(Color.white);
         }
-        mat.mainTexture = tex;
+        mat.mainTexture = displayTexture;
         if (mat.HasProperty("_BaseMap"))
-            mat.SetTexture("_BaseMap", tex);
+            mat.SetTexture("_BaseMap", displayTexture);
         rend.material = mat;
 
-        float aspect = (float)tex.width / tex.height;
-        go.transform.localScale = new Vector3(0.4f, 0.4f / aspect, 1f);
+        float aspect = (float)displayTexture.width / displayTexture.height;
+        go.transform.localScale = new Vector3(0.62f, 0.62f / aspect, 1f);
     }
 
     void PlaceInFrontOfUser(Transform t, float distance)
     {
         var cam = Camera.main.transform;
         t.position = cam.position + cam.forward * distance;
-        t.rotation = Quaternion.LookRotation(-cam.forward, Vector3.up);
+        t.rotation = Quaternion.LookRotation(cam.forward, Vector3.up);
     }
 
     GameObject CreatePhotoObject()

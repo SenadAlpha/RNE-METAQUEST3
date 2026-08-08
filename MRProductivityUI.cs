@@ -1,11 +1,11 @@
 using System;
-using System.Threading.Tasks;
 using Meta.XR.MRUtilityKit;
-using TMPro;
 using UnityEngine;
 
 public class MRProductivityUI : MonoBehaviour
 {
+    const float MenuMissHideDelay = 0.35f;
+
     CameraCaptureManager _capture;
     DocumentScanner _scanner;
     SpatialAnchorManager _anchors;
@@ -13,25 +13,14 @@ public class MRProductivityUI : MonoBehaviour
     TextEditorManager _texts;
     Transform _controller;
     Transform _menu;
-    TextMeshPro _status;
     LineRenderer _rayLine;
+    MRHoverOutline _hoverOutline;
     MRNote _selected;
     Transform _grabbed;
     float _grabDistance;
+    float _menuMissTime;
     TouchScreenKeyboard _keyboard;
-    TextMeshPro _keyboardTarget;
-    int _colorIndex;
-    int _fontIndex;
-    int _spacingIndex;
-
-    readonly Color[] _noteColors =
-    {
-        Color.white,
-        new Color(1f, 0.85f, 0.2f),
-        new Color(0.25f, 0.8f, 1f),
-        new Color(1f, 0.35f, 0.4f),
-        new Color(0.45f, 1f, 0.55f)
-    };
+    TextMesh _keyboardTarget;
 
     public void Initialize(
         CameraCaptureManager capture,
@@ -50,10 +39,10 @@ public class MRProductivityUI : MonoBehaviour
         _controller = rig != null ? rig.rightControllerAnchor : Camera.main?.transform;
 
         BuildMenu();
-        BuildRay();
+        BuildRayAndHover();
+        HideMenu();
         _photos.OnPhotoCreated += Select;
         _texts.OnTextCreated += Select;
-        SetStatus("Ready");
     }
 
     void OnDestroy()
@@ -68,176 +57,242 @@ public class MRProductivityUI : MonoBehaviour
             return;
 
         Ray ray = new Ray(_controller.position, _controller.forward);
-        bool hitSomething = Physics.Raycast(ray, out RaycastHit hit, 10f);
-        UpdateRay(ray, hitSomething ? hit.distance : 2f);
 
-        if (OVRInput.GetDown(OVRInput.Button.PrimaryIndexTrigger, OVRInput.Controller.RTouch) && hitSomething)
+        if (OVRInput.GetDown(OVRInput.Button.One, OVRInput.Controller.RTouch))
         {
-            var button = hit.collider.GetComponentInParent<MRMenuButton>();
-            if (button != null)
+            if (_menu.gameObject.activeSelf) HideMenu();
+            else ShowMenu(ray);
+        }
+
+        if (OVRInput.GetDown(OVRInput.Button.Two, OVRInput.Controller.RTouch) &&
+            !_menu.gameObject.activeSelf)
+        {
+            PinSelected();
+        }
+
+        bool menuVisible = _menu.gameObject.activeSelf;
+        bool hasHit;
+        RaycastHit hit;
+
+        // Menu owns ray interaction while visible. World notes cannot steal focus.
+        if (menuVisible)
+        {
+            hasHit = TryRaycastMenu(ray, out hit);
+            if (hasHit || _grabbed == _menu)
+                _menuMissTime = 0f;
+            else
+                _menuMissTime += Time.deltaTime;
+
+            if (_menuMissTime >= MenuMissHideDelay && _grabbed != _menu)
             {
-                button.Invoke();
+                HideMenu();
+                menuVisible = false;
+                hasHit = Physics.Raycast(ray, out hit, 10f);
+            }
+        }
+        else
+        {
+            hasHit = Physics.Raycast(ray, out hit, 10f);
+        }
+
+        _rayLine.SetPosition(0, ray.origin);
+        _rayLine.SetPosition(1, ray.GetPoint(hasHit ? hit.distance : 2f));
+        _hoverOutline.SetTarget(hasHit ? hit.collider : null);
+
+        if (OVRInput.GetDown(OVRInput.Button.PrimaryIndexTrigger, OVRInput.Controller.RTouch) && hasHit)
+        {
+            if (menuVisible)
+            {
+                MRMenuButton button = hit.collider.GetComponent<MRMenuButton>();
+                if (button != null)
+                {
+                    button.Invoke();
+                    HideMenu();
+                }
             }
             else
             {
-                var note = hit.collider.GetComponentInParent<MRNote>();
+                MRNote note = hit.collider.GetComponentInParent<MRNote>();
                 if (note != null)
                     Select(note);
             }
         }
 
-        if (OVRInput.GetDown(OVRInput.Button.PrimaryHandTrigger, OVRInput.Controller.RTouch) && hitSomething)
+        if (OVRInput.GetDown(OVRInput.Button.PrimaryHandTrigger, OVRInput.Controller.RTouch) && hasHit)
         {
-            MRNote note = hit.collider.GetComponentInParent<MRNote>();
-            if (note != null)
+            if (menuVisible)
             {
-                if (FindAnchor(note.transform) != null)
-                {
-                    SetStatus("Pinned note. Delete and recreate to move.");
-                }
-                else
+                BeginGrab(_menu, hit.distance);
+            }
+            else
+            {
+                MRNote note = hit.collider.GetComponentInParent<MRNote>();
+                if (note != null && FindAnchor(note.transform) == null)
                 {
                     Select(note);
                     BeginGrab(note.transform, hit.distance);
                 }
             }
-            else if (hit.collider.transform.IsChildOf(_menu))
-            {
-                BeginGrab(_menu, hit.distance);
-            }
         }
 
-        if (_grabbed != null && OVRInput.Get(OVRInput.Button.PrimaryHandTrigger, OVRInput.Controller.RTouch))
-        {
-            Vector2 stick = OVRInput.Get(OVRInput.Axis2D.PrimaryThumbstick, OVRInput.Controller.RTouch);
-            if (_grabbed == _menu)
-                _grabDistance = Mathf.Clamp(_grabDistance + stick.y * Time.deltaTime, 0.25f, 4f);
-            _grabbed.position = ray.GetPoint(_grabDistance);
-            _grabbed.Rotate(Vector3.up, stick.x * 75f * Time.deltaTime, Space.World);
-
-            if (_grabbed != _menu && Mathf.Abs(stick.y) > 0.15f)
-            {
-                float factor = 1f + stick.y * Time.deltaTime;
-                _grabbed.localScale = ClampScale(_grabbed.localScale * factor);
-            }
-        }
-
-        if (OVRInput.GetUp(OVRInput.Button.PrimaryHandTrigger, OVRInput.Controller.RTouch))
-            _grabbed = null;
-
+        UpdateGrab(ray);
         PollKeyboard();
     }
 
     public void Select(MRNote note)
     {
         _selected = note;
-        SetStatus(note == null ? "No selection" : $"Selected: {note.Kind}");
+        Debug.Log(note == null ? "[MR UI] Selection cleared." : $"[MR UI] Selected {note.Kind}.");
+    }
+
+    void ShowMenu(Ray controllerRay)
+    {
+        _menu.gameObject.SetActive(true);
+        _menu.position = controllerRay.GetPoint(0.55f);
+
+        Camera camera = Camera.main;
+        Vector3 awayFromViewer = camera != null
+            ? (_menu.position - camera.transform.position).normalized
+            : controllerRay.direction;
+        _menu.rotation = Quaternion.LookRotation(awayFromViewer, Vector3.up);
+        _menuMissTime = 0f;
+    }
+
+    void HideMenu()
+    {
+        if (_menu != null)
+            _menu.gameObject.SetActive(false);
+        if (_hoverOutline != null)
+            _hoverOutline.SetTarget(null);
+        if (_grabbed == _menu)
+            _grabbed = null;
     }
 
     void BuildMenu()
     {
-        _menu = GameObject.CreatePrimitive(PrimitiveType.Cube).transform;
-        _menu.name = "MR Productivity Menu";
+        _menu = new GameObject("MR Tool Bar").transform;
         _menu.SetParent(transform, false);
-        _menu.localScale = new Vector3(0.72f, 0.42f, 0.025f);
 
-        Camera cam = Camera.main;
-        if (cam != null)
-        {
-            _menu.position = cam.transform.position + cam.transform.forward * 0.75f - cam.transform.up * 0.08f;
-            _menu.rotation = Quaternion.LookRotation(-cam.transform.forward, Vector3.up);
-        }
+        GameObject panel = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        panel.name = "Menu Panel";
+        panel.transform.SetParent(_menu, false);
+        panel.transform.localScale = new Vector3(0.42f, 0.12f, 0.015f);
+        MRMaterials.ApplyColor(panel.GetComponent<Renderer>(), new Color(0.025f, 0.035f, 0.055f, 1f));
 
-        var panelRenderer = _menu.GetComponent<Renderer>();
-        panelRenderer.material = CreateColorMaterial(new Color(0.025f, 0.035f, 0.055f, 0.96f));
-
-        Transform content = new GameObject("Content").transform;
-        content.SetParent(_menu, false);
-        content.localScale = new Vector3(1f / _menu.localScale.x, 1f / _menu.localScale.y, 1f / _menu.localScale.z);
-
-        CreateLabel(content, "MR NOTES", new Vector3(0, 0.16f, 0.018f), 3.3f, new Vector2(0.65f, 0.06f));
-        _status = CreateLabel(content, "", new Vector3(0, -0.17f, 0.018f), 1.8f, new Vector2(0.65f, 0.05f));
-
-        AddButton(content, "TEXT", -0.23f, 0.08f, StartText);
-        AddButton(content, "CAMERA", 0f, 0.08f, Capture);
-        AddButton(content, "SCAN", 0.23f, 0.08f, Scan);
-        AddButton(content, "COLOR", -0.23f, 0f, ChangeColor);
-        AddButton(content, "FONT", 0f, 0f, ChangeFont);
-        AddButton(content, "PIN WALL", 0.23f, 0f, PinSelected);
-        AddButton(content, "DELETE", -0.23f, -0.08f, DeleteSelected);
-        AddButton(content, "EDIT", 0f, -0.08f, EditSelectedText);
-        AddButton(content, "SPACING", 0.23f, -0.08f, ChangeSpacing);
+        CreateMenuButton("Text", -0.13f, StartOrEditText, MenuIcon.Text);
+        CreateMenuButton("Photo", 0f, Capture, MenuIcon.Photo);
+        CreateMenuButton("Scan", 0.13f, Scan, MenuIcon.Scan);
     }
 
-    void AddButton(Transform parent, string label, float x, float y, Action action)
+    void CreateMenuButton(string name, float x, Action action, MenuIcon icon)
     {
         GameObject button = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        button.name = $"Button_{label}";
-        button.transform.SetParent(parent, false);
-        button.transform.localPosition = new Vector3(x, y, 0.035f);
-        button.transform.localScale = new Vector3(0.2f, 0.058f, 0.025f);
-        button.GetComponent<Renderer>().material = CreateColorMaterial(new Color(0.08f, 0.22f, 0.35f, 1f));
+        button.name = $"Menu {name}";
+        button.transform.SetParent(_menu, false);
+        button.transform.localPosition = new Vector3(x, 0f, -0.018f);
+        button.transform.localScale = new Vector3(0.105f, 0.09f, 0.02f);
+        MRMaterials.ApplyColor(button.GetComponent<Renderer>(), new Color(0.075f, 0.16f, 0.25f, 1f));
         button.AddComponent<MRMenuButton>().Initialize(action);
-        CreateLabel(button.transform, label, new Vector3(0, 0, 0.53f), 2.1f, new Vector2(0.18f, 0.05f));
+
+        if (icon == MenuIcon.Text)
+            CreateMenuText("T", new Vector3(x, 0f, -0.032f), 0.052f);
+        else if (icon == MenuIcon.Scan)
+            CreateMenuText("SCAN", new Vector3(x, 0f, -0.032f), 0.022f);
+        else
+            CreatePhotoIcon(new Vector3(x, 0f, -0.033f));
     }
 
-    TextMeshPro CreateLabel(Transform parent, string text, Vector3 position, float fontSize, Vector2 size)
+    void CreateMenuText(string value, Vector3 position, float size)
     {
-        var go = new GameObject($"Label_{text}");
-        go.transform.SetParent(parent, false);
-        go.transform.localPosition = position;
-        var tmp = go.AddComponent<TextMeshPro>();
-        tmp.text = text;
-        tmp.fontSize = fontSize;
-        tmp.alignment = TextAlignmentOptions.Center;
-        tmp.rectTransform.sizeDelta = size * 100f;
-        go.transform.localScale = Vector3.one * 0.01f;
-        return tmp;
+        GameObject textObject = new GameObject($"Icon {value}");
+        textObject.transform.SetParent(_menu, false);
+        textObject.transform.localPosition = position;
+        TextMesh text = textObject.AddComponent<TextMesh>();
+        MRFontProvider.Configure(text, value, size, Color.white);
     }
 
-    void BuildRay()
+    void CreatePhotoIcon(Vector3 center)
     {
-        var go = new GameObject("Right Controller Ray");
-        _rayLine = go.AddComponent<LineRenderer>();
+        GameObject iconObject = new GameObject("Icon Photo");
+        iconObject.transform.SetParent(_menu, false);
+        iconObject.transform.localPosition = center;
+
+        LineRenderer line = iconObject.AddComponent<LineRenderer>();
+        line.useWorldSpace = false;
+        line.loop = false;
+        line.positionCount = 8;
+        line.startWidth = 0.004f;
+        line.endWidth = 0.004f;
+        line.material = MRMaterials.CreateUnlit(Color.white);
+        line.SetPositions(new[]
+        {
+            new Vector3(-0.035f, -0.028f, 0),
+            new Vector3(-0.035f,  0.028f, 0),
+            new Vector3( 0.035f,  0.028f, 0),
+            new Vector3( 0.035f, -0.028f, 0),
+            new Vector3(-0.035f, -0.028f, 0),
+            new Vector3(-0.012f,  0.002f, 0),
+            new Vector3( 0.004f, -0.012f, 0),
+            new Vector3( 0.035f,  0.014f, 0)
+        });
+    }
+
+    void BuildRayAndHover()
+    {
+        GameObject rayObject = new GameObject("Right Controller Ray");
+        _rayLine = rayObject.AddComponent<LineRenderer>();
         _rayLine.positionCount = 2;
         _rayLine.startWidth = 0.003f;
         _rayLine.endWidth = 0.001f;
         _rayLine.useWorldSpace = true;
-        _rayLine.material = CreateColorMaterial(new Color(0.15f, 0.75f, 1f, 1f));
+        _rayLine.material = MRMaterials.CreateUnlit(new Color(0.15f, 0.75f, 1f, 1f));
+
+        GameObject hoverObject = new GameObject("Ray Hover Overlay");
+        _hoverOutline = hoverObject.AddComponent<MRHoverOutline>();
     }
 
-    void UpdateRay(Ray ray, float distance)
+    bool TryRaycastMenu(Ray ray, out RaycastHit closestHit)
     {
-        _rayLine.SetPosition(0, ray.origin);
-        _rayLine.SetPosition(1, ray.GetPoint(distance));
-    }
+        closestHit = default;
+        float closestDistance = float.MaxValue;
+        bool found = false;
 
-    void StartText()
-    {
-        MRNote note = _texts.BeginEdit("");
-        Select(note);
-        OpenKeyboard(note.GetComponentInChildren<TextMeshPro>());
-    }
-
-    void EditSelectedText()
-    {
-        if (_selected == null || _selected.Kind != MRNote.NoteKind.Text)
+        foreach (Collider collider in _menu.GetComponentsInChildren<Collider>())
         {
-            SetStatus("Select a text note first.");
+            if (collider.Raycast(ray, out RaycastHit candidate, 10f) && candidate.distance < closestDistance)
+            {
+                closestHit = candidate;
+                closestDistance = candidate.distance;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    void StartOrEditText()
+    {
+        if (_selected != null && _selected.Kind == MRNote.NoteKind.Text)
+        {
+            OpenKeyboard(_selected.GetComponentInChildren<TextMesh>());
             return;
         }
-        OpenKeyboard(_selected.GetComponentInChildren<TextMeshPro>());
+
+        MRNote note = _texts.BeginEdit("");
+        Select(note);
+        OpenKeyboard(note.GetComponentInChildren<TextMesh>());
     }
 
-    void OpenKeyboard(TextMeshPro target)
+    void OpenKeyboard(TextMesh target)
     {
+        if (target == null)
+            return;
+
         _keyboardTarget = target;
         _keyboard = TouchScreenKeyboard.Open(
-            target != null ? target.text : string.Empty,
+            target.text ?? string.Empty,
             TouchScreenKeyboardType.Default,
             false, true, false, false,
-            "Enter note");
-        SetStatus("Keyboard opened.");
+            "메모 입력");
     }
 
     void PollKeyboard()
@@ -245,100 +300,34 @@ public class MRProductivityUI : MonoBehaviour
         if (_keyboard == null || _keyboardTarget == null)
             return;
 
-        _keyboardTarget.text = _keyboard.text;
+        if (_keyboardTarget.text != _keyboard.text)
+        {
+            _keyboardTarget.text = _keyboard.text;
+            MRFontProvider.Refresh(_keyboardTarget);
+        }
+
         if (_keyboard.status != TouchScreenKeyboard.Status.Visible)
         {
-            SetStatus("Text updated.");
+            MRFontProvider.Refresh(_keyboardTarget);
             _keyboard = null;
             _keyboardTarget = null;
         }
     }
 
-    void Capture()
-    {
-        SetStatus("Capturing...");
-        _capture.CaptureScene();
-    }
+    void Capture() => _capture.CaptureScene();
 
-    void Scan()
-    {
-        bool wasPreviewing = _scanner.IsPreviewing;
-        _scanner.ToggleScanPreview();
-        SetStatus(wasPreviewing
-            ? "Scanning document..."
-            : "Scan preview. Aim at paper, then press SCAN again.");
-    }
-
-    void ChangeColor()
-    {
-        if (_selected == null || _selected.Kind != MRNote.NoteKind.Text)
-        {
-            SetStatus("Select a text note first.");
-            return;
-        }
-
-        _colorIndex = (_colorIndex + 1) % _noteColors.Length;
-        _selected.GetComponentInChildren<TextMeshPro>().color = _noteColors[_colorIndex];
-        SetStatus("Text color changed.");
-    }
-
-    void ChangeFont()
-    {
-        if (_selected == null || _selected.Kind != MRNote.NoteKind.Text)
-        {
-            SetStatus("Select a text note first.");
-            return;
-        }
-
-        TextMeshPro text = _selected.GetComponentInChildren<TextMeshPro>();
-        TMP_FontAsset[] fonts = Resources.LoadAll<TMP_FontAsset>("Fonts");
-        if (fonts.Length == 0)
-        {
-            text.fontStyle = text.fontStyle == FontStyles.Normal ? FontStyles.Bold :
-                text.fontStyle == FontStyles.Bold ? FontStyles.Italic : FontStyles.Normal;
-            SetStatus($"No Fonts resources. Style: {text.fontStyle}");
-            return;
-        }
-
-        _fontIndex = (_fontIndex + 1) % fonts.Length;
-        text.font = fonts[_fontIndex];
-        SetStatus($"Font: {text.font.name}");
-    }
-
-    void ChangeSpacing()
-    {
-        if (_selected == null || _selected.Kind != MRNote.NoteKind.Text)
-        {
-            SetStatus("Select a text note first.");
-            return;
-        }
-
-        float[] spacings = { 0f, 5f, 10f, -3f };
-        _spacingIndex = (_spacingIndex + 1) % spacings.Length;
-        TextMeshPro text = _selected.GetComponentInChildren<TextMeshPro>();
-        text.characterSpacing = spacings[_spacingIndex];
-        SetStatus($"Spacing: {text.characterSpacing}");
-    }
+    void Scan() => _scanner.ToggleScanPreview();
 
     async void PinSelected()
     {
-        if (_selected == null)
-        {
-            SetStatus("Select a note first.");
+        if (_selected == null || FindAnchor(_selected.transform) != null)
             return;
-        }
-        if (FindAnchor(_selected.transform) != null)
-        {
-            SetStatus("Already pinned.");
-            return;
-        }
 
         SnapSelectedToWall();
-        SetStatus("Saving spatial anchor...");
         OVRSpatialAnchor anchor = _selected.Kind == MRNote.NoteKind.Photo
             ? await _photos.AnchorNoteAsync(_selected, $"Photo_{DateTime.Now:HHmmss}")
             : await _texts.AnchorNoteAsync(_selected, $"Text_{DateTime.Now:HHmmss}");
-        SetStatus(anchor != null ? "Pinned and saved." : "Pin failed.");
+        Debug.Log(anchor != null ? "[MR UI] Note pinned." : "[MR UI] Pin failed.");
     }
 
     void SnapSelectedToWall()
@@ -353,28 +342,39 @@ public class MRProductivityUI : MonoBehaviour
         if (MRUK.Instance.GetCurrentRoom().Raycast(ray, 10f, walls, out RaycastHit hit, out _))
         {
             _selected.transform.position = hit.point + hit.normal * 0.012f;
-            _selected.transform.rotation = Quaternion.LookRotation(hit.normal, Vector3.up);
+            // Quad/Text front is local -Z, so +Z points into the wall.
+            _selected.transform.rotation = Quaternion.LookRotation(-hit.normal, Vector3.up);
         }
     }
 
-    async void DeleteSelected()
+    void UpdateGrab(Ray ray)
     {
-        if (_selected == null)
+        if (_grabbed == null)
             return;
 
-        Transform target = _selected.transform;
-        OVRSpatialAnchor anchor = FindAnchor(target);
-        if (anchor != null)
+        if (!OVRInput.Get(OVRInput.Button.PrimaryHandTrigger, OVRInput.Controller.RTouch))
         {
-            SetStatus("Removing anchor...");
-            if (!await _anchors.RemoveAnchorAsync(anchor))
-                return;
-            target = anchor.transform;
+            _grabbed = null;
+            return;
         }
 
-        Destroy(target.gameObject);
-        _selected = null;
-        SetStatus("Deleted.");
+        Vector2 stick = OVRInput.Get(OVRInput.Axis2D.PrimaryThumbstick, OVRInput.Controller.RTouch);
+        _grabbed.position = ray.GetPoint(_grabDistance);
+
+        Camera camera = Camera.main;
+        if (_grabbed == _menu && camera != null)
+        {
+            _grabDistance = Mathf.Clamp(_grabDistance + stick.y * Time.deltaTime, 0.25f, 4f);
+            _grabbed.position = ray.GetPoint(_grabDistance);
+            Vector3 awayFromViewer = (_grabbed.position - camera.transform.position).normalized;
+            _grabbed.rotation = Quaternion.LookRotation(awayFromViewer, Vector3.up);
+        }
+        else
+        {
+            _grabbed.Rotate(Vector3.up, stick.x * 75f * Time.deltaTime, Space.World);
+            float scaleFactor = 1f + stick.y * Time.deltaTime;
+            _grabbed.localScale = ClampScale(_grabbed.localScale * scaleFactor);
+        }
     }
 
     void BeginGrab(Transform target, float distance)
@@ -399,21 +399,11 @@ public class MRProductivityUI : MonoBehaviour
         return scale;
     }
 
-    Material CreateColorMaterial(Color color)
+    enum MenuIcon
     {
-        Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
-        var material = new Material(shader);
-        material.color = color;
-        if (material.HasProperty("_BaseColor"))
-            material.SetColor("_BaseColor", color);
-        return material;
-    }
-
-    void SetStatus(string message)
-    {
-        if (_status != null)
-            _status.text = message;
-        Debug.Log($"[MRProductivityUI] {message}");
+        Text,
+        Photo,
+        Scan
     }
 }
 

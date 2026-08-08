@@ -1,5 +1,4 @@
 using System;
-using TMPro;
 using UnityEngine;
 
 public class MRNote : MonoBehaviour
@@ -24,25 +23,106 @@ public class MRNote : MonoBehaviour
         public float scaleX;
         public float scaleY;
         public float scaleZ;
+        public float backgroundAlpha;
+        public bool rotationEnabled;
     }
 
     public NoteKind Kind { get; private set; }
     public string ImagePath { get; private set; }
     public TextEditorManager TextEditor { get; private set; }
-    public TextMeshPro TextComponent { get; private set; }
-    public bool IsAnchored => TryGetComponent<OVRSpatialAnchor>(out var anchor) && anchor.Created;
+    public TextMesh TextComponent { get; private set; }
+    public Renderer BackgroundRenderer { get; private set; }
+    public bool RotationEnabled { get; private set; }
+    public float BackgroundAlpha { get; private set; } = 0.92f;
+    Color _interactionBackgroundColor;
+    Color _interactionTextColor;
+    bool _interactionFaded;
+    public bool IsAnchored
+    {
+        get
+        {
+            OVRSpatialAnchor anchor = GetComponentInParent<OVRSpatialAnchor>();
+            return anchor != null && anchor.Created;
+        }
+    }
 
     public void InitializePhoto(string imagePath)
     {
         Kind = NoteKind.Photo;
         ImagePath = imagePath ?? string.Empty;
+        BackgroundRenderer = GetComponentInChildren<Renderer>();
+        RotationEnabled = false;
+        BackgroundAlpha = 1f;
     }
 
-    public void InitializeText(TextEditorManager editor, TextMeshPro textComponent = null)
+    public void InitializeText(
+        TextEditorManager editor,
+        TextMesh textComponent = null,
+        Renderer backgroundRenderer = null)
     {
         Kind = NoteKind.Text;
         TextEditor = editor;
-        TextComponent = textComponent != null ? textComponent : GetComponentInChildren<TextMeshPro>();
+        TextComponent = textComponent != null ? textComponent : GetComponentInChildren<TextMesh>();
+        BackgroundRenderer = backgroundRenderer != null
+            ? backgroundRenderer
+            : FindBackgroundRenderer();
+        RotationEnabled = false;
+        ApplyBackgroundAlpha(BackgroundAlpha);
+    }
+
+    public void SetRotationEnabled(bool enabled)
+    {
+        RotationEnabled = enabled;
+    }
+
+    public void ApplyBackgroundAlpha(float alpha)
+    {
+        BackgroundAlpha = Mathf.Clamp(alpha, 0.08f, 1f);
+        if (BackgroundRenderer == null || BackgroundRenderer.material == null)
+            return;
+
+        Color color = BackgroundRenderer.material.HasProperty("_BaseColor")
+            ? BackgroundRenderer.material.GetColor("_BaseColor")
+            : BackgroundRenderer.material.color;
+        color.a = BackgroundAlpha;
+        MRMaterials.SetColor(BackgroundRenderer.material, color);
+    }
+
+    public void SetInteractionOpacity(float opacity)
+    {
+        opacity = Mathf.Clamp01(opacity);
+        if (!_interactionFaded)
+        {
+            if (BackgroundRenderer != null)
+                _interactionBackgroundColor = ReadRendererColor(BackgroundRenderer);
+            if (TextComponent != null)
+                _interactionTextColor = TextComponent.color;
+            _interactionFaded = true;
+        }
+
+        if (BackgroundRenderer != null)
+        {
+            Color color = _interactionBackgroundColor;
+            color.a *= opacity;
+            MRMaterials.SetColor(BackgroundRenderer.material, color);
+        }
+        if (TextComponent != null)
+        {
+            Color color = _interactionTextColor;
+            color.a *= opacity;
+            TextComponent.color = color;
+        }
+    }
+
+    public void RestoreInteractionOpacity()
+    {
+        if (!_interactionFaded)
+            return;
+        if (BackgroundRenderer != null)
+            MRMaterials.SetColor(BackgroundRenderer.material, _interactionBackgroundColor);
+        if (TextComponent != null)
+            TextComponent.color = _interactionTextColor;
+        _interactionFaded = false;
     }
 
     public string BuildPayload()
@@ -53,20 +133,47 @@ public class MRNote : MonoBehaviour
             imagePath = ImagePath,
             scaleX = transform.localScale.x,
             scaleY = transform.localScale.y,
-            scaleZ = transform.localScale.z
+            scaleZ = transform.localScale.z,
+            backgroundAlpha = BackgroundAlpha,
+            rotationEnabled = RotationEnabled
         };
 
         if (Kind == NoteKind.Text && TextComponent != null)
         {
             payload.text = TextComponent.text;
-            payload.fontSize = TextComponent.fontSize;
-            payload.characterSpacing = TextComponent.characterSpacing;
+            payload.fontSize = TextComponent.characterSize;
+            payload.characterSpacing = 0f;
             payload.colorHtml = ColorUtility.ToHtmlStringRGBA(TextComponent.color);
             payload.fontName = TextComponent.font != null ? TextComponent.font.name : string.Empty;
             payload.fontStyle = (int)TextComponent.fontStyle;
         }
 
         return JsonUtility.ToJson(payload);
+    }
+
+    public void RestoreVisualSettings(NotePayload payload)
+    {
+        if (payload == null)
+            return;
+        RotationEnabled = payload.rotationEnabled;
+        ApplyBackgroundAlpha(payload.backgroundAlpha > 0f ? payload.backgroundAlpha : BackgroundAlpha);
+    }
+
+    Renderer FindBackgroundRenderer()
+    {
+        foreach (Renderer renderer in GetComponentsInChildren<Renderer>())
+        {
+            if (renderer.GetComponent<TextMesh>() == null)
+                return renderer;
+        }
+        return null;
+    }
+
+    static Color ReadRendererColor(Renderer renderer)
+    {
+        return renderer.material.HasProperty("_BaseColor")
+            ? renderer.material.GetColor("_BaseColor")
+            : renderer.material.color;
     }
 
     public static Vector3 ReadScale(NotePayload payload, Vector3 fallback)

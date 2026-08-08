@@ -18,18 +18,23 @@ public class DocumentScanner : MonoBehaviour
     [Header("Detection")]
     [SerializeField, Range(120, 640)] private int detectionWidth = 320;
     [SerializeField, Range(20, 200)] private int edgeThreshold = 70;
-    [SerializeField, Range(0.05f, 0.8f)] private float minimumDocumentArea = 0.15f;
+    [SerializeField, Range(0.03f, 0.8f)] private float minimumDocumentArea = 0.06f;
     [SerializeField, Range(0, 4)] private int edgeDilations = 2;
 
     [Header("Output")]
     [SerializeField, Range(256, 2048)] private int maximumOutputSize = 1536;
 
     public event Action<Texture2D, string> OnScanComplete;
+    public event Action<bool> OnDocumentDetectionChanged;
     public Texture2D LastScan { get; private set; }
     public bool IsPreviewing { get; private set; }
+    public bool HasDetectedDocument { get; private set; }
 
     LineRenderer _documentOutline;
     Coroutine _previewRoutine;
+    Vector2[] _smoothedCorners;
+    int _stableDetectionFrames;
+    int _missedDetectionFrames;
 
     public void ToggleScanPreview()
     {
@@ -63,20 +68,29 @@ public class DocumentScanner : MonoBehaviour
         _previewRoutine = null;
         if (_documentOutline != null)
             _documentOutline.enabled = false;
+        _smoothedCorners = null;
+        _stableDetectionFrames = 0;
+        _missedDetectionFrames = 0;
+        SetDocumentDetected(false);
     }
 
-    public void ScanDocument()
+    public bool ScanDocument()
+    {
+        return ScanDocument(new Rect(0f, 0f, 1f, 1f));
+    }
+
+    public bool ScanDocument(Rect normalizedCrop)
     {
         if (cameraAccess == null)
         {
             Debug.LogError("[DocumentScanner] PassthroughCameraAccess is not assigned.");
-            return;
+            return false;
         }
 
         if (!cameraAccess.IsPlaying)
         {
             Debug.LogWarning("[DocumentScanner] Passthrough camera is not ready.");
-            return;
+            return false;
         }
 
         Vector2Int resolution = cameraAccess.CurrentResolution;
@@ -84,21 +98,31 @@ public class DocumentScanner : MonoBehaviour
         if (!nativeColors.IsCreated || nativeColors.Length < resolution.x * resolution.y)
         {
             Debug.LogError("[DocumentScanner] Could not read passthrough camera pixels.");
-            return;
+            return false;
         }
 
-        Color32[] source = nativeColors.ToArray();
-        if (!TryFindDocument(source, resolution.x, resolution.y, out Vector2[] corners))
+        Color32[] fullSource = nativeColors.ToArray();
+        CropSource(
+            fullSource, resolution.x, resolution.y, normalizedCrop,
+            out Color32[] source, out int sourceWidth, out int sourceHeight);
+
+        bool fullFrame = normalizedCrop.xMin <= 0f && normalizedCrop.yMin <= 0f &&
+                         normalizedCrop.xMax >= 1f && normalizedCrop.yMax >= 1f;
+        Vector2[] corners = fullFrame && HasDetectedDocument && _smoothedCorners != null
+            ? (Vector2[])_smoothedCorners.Clone()
+            : null;
+        if (corners == null &&
+            !TryFindDocument(source, sourceWidth, sourceHeight, out corners))
         {
             Debug.LogWarning("[DocumentScanner] Document not found. Use a contrasting background and fill more of the view.");
-            return;
+            return false;
         }
 
-        Texture2D result = WarpDocument(source, resolution.x, resolution.y, corners);
+        Texture2D result = WarpDocument(source, sourceWidth, sourceHeight, corners);
         if (result == null)
         {
             Debug.LogWarning("[DocumentScanner] Perspective correction failed.");
-            return;
+            return false;
         }
 
         if (LastScan != null)
@@ -110,6 +134,34 @@ public class DocumentScanner : MonoBehaviour
         string path = SaveScan(result);
         OnScanComplete?.Invoke(result, path);
         Debug.Log($"[DocumentScanner] Saved: {path}");
+        return true;
+    }
+
+    private static void CropSource(
+        Color32[] input,
+        int inputWidth,
+        int inputHeight,
+        Rect normalizedCrop,
+        out Color32[] output,
+        out int outputWidth,
+        out int outputHeight)
+    {
+        float xMin = Mathf.Clamp01(normalizedCrop.xMin);
+        float yMin = Mathf.Clamp01(normalizedCrop.yMin);
+        float xMax = Mathf.Clamp01(normalizedCrop.xMax);
+        float yMax = Mathf.Clamp01(normalizedCrop.yMax);
+        int x = Mathf.Clamp(Mathf.FloorToInt(xMin * inputWidth), 0, inputWidth - 1);
+        int y = Mathf.Clamp(Mathf.FloorToInt(yMin * inputHeight), 0, inputHeight - 1);
+        outputWidth = Mathf.Clamp(Mathf.CeilToInt((xMax - xMin) * inputWidth), 1, inputWidth - x);
+        outputHeight = Mathf.Clamp(Mathf.CeilToInt((yMax - yMin) * inputHeight), 1, inputHeight - y);
+        output = new Color32[outputWidth * outputHeight];
+        for (int row = 0; row < outputHeight; row++)
+        {
+            Array.Copy(
+                input, (y + row) * inputWidth + x,
+                output, row * outputWidth,
+                outputWidth);
+        }
     }
 
     IEnumerator PreviewRoutine()
@@ -127,31 +179,51 @@ public class DocumentScanner : MonoBehaviour
         if (cameraAccess == null || !cameraAccess.IsPlaying)
         {
             _documentOutline.enabled = false;
+            SetDocumentDetected(false);
             return;
         }
 
         Vector2Int resolution = cameraAccess.CurrentResolution;
+        Pose cameraPose = cameraAccess.GetCameraPose();
         NativeArray<Color32> nativeColors = cameraAccess.GetColors();
         if (!nativeColors.IsCreated || nativeColors.Length < resolution.x * resolution.y)
         {
             _documentOutline.enabled = false;
+            SetDocumentDetected(false);
             return;
         }
 
         Color32[] source = nativeColors.ToArray();
         if (!TryFindDocument(source, resolution.x, resolution.y, out Vector2[] corners))
         {
-            _documentOutline.enabled = false;
+            _stableDetectionFrames = 0;
+            _missedDetectionFrames++;
+            if (_missedDetectionFrames > 2)
+            {
+                _documentOutline.enabled = false;
+                _smoothedCorners = null;
+                SetDocumentDetected(false);
+            }
             return;
         }
 
+        _missedDetectionFrames = 0;
+        _stableDetectionFrames++;
+        if (_smoothedCorners == null)
+            _smoothedCorners = (Vector2[])corners.Clone();
+        else
+        {
+            for (int i = 0; i < 4; i++)
+                _smoothedCorners[i] = Vector2.Lerp(_smoothedCorners[i], corners[i], 0.38f);
+        }
+
+        SetDocumentDetected(_stableDetectionFrames >= 2);
         _documentOutline.enabled = true;
-        Pose cameraPose = cameraAccess.GetCameraPose();
         for (int i = 0; i < 4; i++)
         {
             Vector2 viewport = new Vector2(
-                corners[i].x / resolution.x,
-                corners[i].y / resolution.y);
+                _smoothedCorners[i].x / resolution.x,
+                1f - _smoothedCorners[i].y / resolution.y);
             Ray ray = cameraAccess.ViewportPointToRay(viewport, cameraPose);
             _documentOutline.SetPosition(i, ray.GetPoint(0.8f));
         }
@@ -170,11 +242,15 @@ public class DocumentScanner : MonoBehaviour
         _documentOutline.startWidth = 0.006f;
         _documentOutline.endWidth = 0.006f;
         _documentOutline.useWorldSpace = true;
-        Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
-        _documentOutline.material = new Material(shader);
-        _documentOutline.material.color = new Color(0.15f, 1f, 0.35f, 1f);
-        if (_documentOutline.material.HasProperty("_BaseColor"))
-            _documentOutline.material.SetColor("_BaseColor", new Color(0.15f, 1f, 0.35f, 1f));
+        _documentOutline.material = MRMaterials.CreateUnlit(new Color(0.15f, 1f, 0.35f, 1f));
+    }
+
+    void SetDocumentDetected(bool detected)
+    {
+        if (HasDetectedDocument == detected)
+            return;
+        HasDetectedDocument = detected;
+        OnDocumentDetectionChanged?.Invoke(detected);
     }
 
     void OnDisable()
@@ -187,6 +263,8 @@ public class DocumentScanner : MonoBehaviour
         int width = Mathf.Min(detectionWidth, sourceWidth);
         int height = Mathf.Max(2, Mathf.RoundToInt(sourceHeight * (width / (float)sourceWidth)));
         byte[] gray = new byte[width * height];
+        Color32[] sampled = new Color32[width * height];
+        long brightnessSum = 0;
 
         for (int y = 0; y < height; y++)
         {
@@ -195,8 +273,32 @@ public class DocumentScanner : MonoBehaviour
             {
                 int sourceX = Mathf.Min(sourceWidth - 1, Mathf.RoundToInt(x * (sourceWidth - 1f) / (width - 1f)));
                 Color32 c = source[sourceY * sourceWidth + sourceX];
-                gray[y * width + x] = (byte)((c.r * 77 + c.g * 150 + c.b * 29) >> 8);
+                int index = y * width + x;
+                sampled[index] = c;
+                gray[index] = (byte)((c.r * 77 + c.g * 150 + c.b * 29) >> 8);
+                brightnessSum += gray[index];
             }
+        }
+
+        // Paper is commonly a bright, low-saturation connected region. This filled
+        // region is more reliable than edge-only detection on low-contrast desks.
+        int averageBrightness = Mathf.RoundToInt(brightnessSum / (float)gray.Length);
+        int paperThreshold = Mathf.Clamp(averageBrightness + 18, 135, 225);
+        bool[] paperMask = new bool[gray.Length];
+        for (int i = 0; i < paperMask.Length; i++)
+        {
+            Color32 c = sampled[i];
+            int chroma = Mathf.Max(c.r, Mathf.Max(c.g, c.b)) -
+                         Mathf.Min(c.r, Mathf.Min(c.g, c.b));
+            paperMask[i] = gray[i] >= paperThreshold && chroma <= 70;
+        }
+        paperMask = Dilate(paperMask, width, height);
+        List<int> paperComponent = FindLargestComponent(paperMask, width, height);
+        if (IsPaperCandidate(paperComponent, width, height) &&
+            TryExtractCorners(paperComponent, width, height, out Vector2[] detectedPaper))
+        {
+            corners = ScaleCorners(detectedPaper, width, height, sourceWidth, sourceHeight);
+            return true;
         }
 
         byte[] blurred = BoxBlur(gray, width, height);
@@ -213,6 +315,22 @@ public class DocumentScanner : MonoBehaviour
             return false;
         }
 
+        if (!TryExtractCorners(component, width, height, out Vector2[] detected))
+        {
+            corners = null;
+            return false;
+        }
+
+        corners = ScaleCorners(detected, width, height, sourceWidth, sourceHeight);
+        return true;
+    }
+
+    private bool TryExtractCorners(
+        List<int> component,
+        int width,
+        int height,
+        out Vector2[] detected)
+    {
         Vector2 topLeft = default;
         Vector2 topRight = default;
         Vector2 bottomRight = default;
@@ -235,22 +353,46 @@ public class DocumentScanner : MonoBehaviour
             if (diff < minDiff) { minDiff = diff; bottomLeft = new Vector2(x, y); }
         }
 
-        Vector2[] detected = { topLeft, topRight, bottomRight, bottomLeft };
+        detected = new[] { topLeft, topRight, bottomRight, bottomLeft };
         float area = PolygonArea(detected);
         if (area < width * height * minimumDocumentArea)
         {
-            corners = null;
+            detected = null;
             return false;
         }
+        return true;
+    }
 
+    private static Vector2[] ScaleCorners(
+        Vector2[] detected,
+        int width,
+        int height,
+        int sourceWidth,
+        int sourceHeight)
+    {
         float scaleX = sourceWidth / (float)width;
         float scaleY = sourceHeight / (float)height;
-        corners = new Vector2[4];
+        var corners = new Vector2[4];
         for (int i = 0; i < 4; i++)
-        {
             corners[i] = new Vector2(detected[i].x * scaleX, detected[i].y * scaleY);
+        return corners;
+    }
+
+    private static bool IsPaperCandidate(List<int> component, int width, int height)
+    {
+        if (component.Count < width * height * 0.035f ||
+            component.Count > width * height * 0.88f)
+            return false;
+
+        int borderPixels = 0;
+        foreach (int index in component)
+        {
+            int x = index % width;
+            int y = index / width;
+            if (x <= 1 || x >= width - 2 || y <= 1 || y >= height - 2)
+                borderPixels++;
         }
-        return true;
+        return borderPixels < component.Count * 0.12f;
     }
 
     private byte[] BoxBlur(byte[] input, int width, int height)
@@ -277,7 +419,9 @@ public class DocumentScanner : MonoBehaviour
     private bool[] SobelEdges(byte[] input, int width, int height)
     {
         bool[] output = new bool[input.Length];
-        int thresholdSquared = edgeThreshold * edgeThreshold;
+        int[] magnitudes = new int[input.Length];
+        long magnitudeSum = 0;
+        int sampleCount = 0;
 
         for (int y = 1; y < height - 1; y++)
         {
@@ -289,9 +433,19 @@ public class DocumentScanner : MonoBehaviour
                          - input[i + width - 1] + input[i + width + 1];
                 int gy = -input[i - width - 1] - 2 * input[i - width] - input[i - width + 1]
                          + input[i + width - 1] + 2 * input[i + width] + input[i + width + 1];
-                output[i] = gx * gx + gy * gy >= thresholdSquared;
+                int magnitude = Mathf.Abs(gx) + Mathf.Abs(gy);
+                magnitudes[i] = magnitude;
+                magnitudeSum += magnitude;
+                sampleCount++;
             }
         }
+
+        int adaptiveThreshold = sampleCount > 0
+            ? Mathf.RoundToInt(magnitudeSum / (float)sampleCount * 1.8f)
+            : edgeThreshold;
+        int threshold = Mathf.Clamp(Mathf.Max(edgeThreshold, adaptiveThreshold), 45, 300);
+        for (int i = 0; i < output.Length; i++)
+            output[i] = magnitudes[i] >= threshold;
         return output;
     }
 
@@ -326,7 +480,6 @@ public class DocumentScanner : MonoBehaviour
         bool[] visited = new bool[edges.Length];
         var largest = new List<int>();
         var queue = new Queue<int>();
-        int[] offsets = { -1, 1, -width, width };
 
         for (int start = 0; start < edges.Length; start++)
         {
@@ -344,20 +497,24 @@ public class DocumentScanner : MonoBehaviour
                 int index = queue.Dequeue();
                 current.Add(index);
                 int x = index % width;
+                int y = index / width;
 
-                foreach (int offset in offsets)
+                for (int oy = -1; oy <= 1; oy++)
                 {
-                    int next = index + offset;
-                    if (next < 0 || next >= edges.Length || visited[next] || !edges[next])
+                    for (int ox = -1; ox <= 1; ox++)
                     {
-                        continue;
+                        if (ox == 0 && oy == 0)
+                            continue;
+                        int nx = x + ox;
+                        int ny = y + oy;
+                        if (nx < 0 || nx >= width || ny < 0 || ny >= height)
+                            continue;
+                        int next = ny * width + nx;
+                        if (visited[next] || !edges[next])
+                            continue;
+                        visited[next] = true;
+                        queue.Enqueue(next);
                     }
-                    if ((offset == -1 && x == 0) || (offset == 1 && x == width - 1))
-                    {
-                        continue;
-                    }
-                    visited[next] = true;
-                    queue.Enqueue(next);
                 }
             }
 
@@ -511,7 +668,7 @@ public class DocumentScanner : MonoBehaviour
     {
         string directory = Path.Combine(Application.persistentDataPath, "Scans");
         Directory.CreateDirectory(directory);
-        string path = Path.Combine(directory, $"Scan_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        string path = Path.Combine(directory, $"Scan_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
         File.WriteAllBytes(path, texture.EncodeToPNG());
         return path;
     }

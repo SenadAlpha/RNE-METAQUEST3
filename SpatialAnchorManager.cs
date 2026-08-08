@@ -19,7 +19,8 @@ public class SpatialAnchorManager : MonoBehaviour
     [Serializable]
     class AnchorDatabase { public List<AnchorRecord> anchors = new(); }
 
-    const string SaveFile = "spatial_anchors.json";
+    // V2 discards incompatible transforms/payloads made by the first prototype UI.
+    const string SaveFile = "spatial_anchors_v2.json";
     AnchorDatabase _db = new();
     readonly Dictionary<Guid, OVRSpatialAnchor> _loaded = new();
 
