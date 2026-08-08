@@ -1,8 +1,6 @@
 using UnityEngine;
 
-/// <summary>
-/// Ensures passthrough and center-eye camera are configured on Quest builds.
-/// </summary>
+/// center-eye camera through ?~
 public class MRPassthroughBootstrap : MonoBehaviour
 {
     void Start()
