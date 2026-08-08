@@ -1,12 +1,10 @@
 # MR Manager / Execute structure
 
-`MRAppManager` owns app behavior and controller input. `MRAppExecute` only composes the
-frontend. `MRAppBootstrap` creates and connects both at runtime, so no extra Inspector
-references are required.
+`MRAppManager` -> 전체적으로 하는거
+`MRAppExecute` 프론트엔드
+`MRAppBootstrap` -> connect
 
 ## Frontend API
-
-Build screens in `MRAppExecute` with:
 
 - `CreatePanel(...)`
 - `AddButton(...)`
@@ -14,8 +12,6 @@ Build screens in `MRAppExecute` with:
 - `Animate(...)`
 - manager commands such as `CreateText()`, `BeginScan()`, `CaptureScan()`,
   `ToggleSelectedRotation()`, `ChangeSelectedAlpha()`, and `SnapSelectedToWall()`
-
-This keeps visual layout and product behavior independent.
 
 ## Quest controls
 
@@ -27,9 +23,6 @@ This keeps visual layout and product behavior independent.
 - **WALL** or right **B** while menu is closed: snap to an MRUK wall and save a spatial anchor
 - **SCAN**: start document detection; reopen with A if the menu auto-hides, then choose
   촬영 or 취소
-
-The scan capture is enabled by behavior only after a document contour is detected. Each
-photo or scan creates a separate note and owns its own texture.
 
 ## Interaction feedback
 
@@ -47,3 +40,8 @@ are design references only. Production code must use the installed Interaction S
 equivalents (`UISet`, `PointableCanvas`, `OVRComprehensiveInteractionRig`,
 `PanelWithManipulators`, and `GrabFreeTransformer`) instead of copying those serialized
 assets into this Unity 6 project.
+(출처: github project-
+https://github.com/immersive-insiders/StarterProject_MetaSDK_URP
+https://github.com/dilmerv/InteractionSDKSamples
+https://github.com/oculus-samples/Unity-InteractionSDK-Samples?tab=readme-ov-file
+)
