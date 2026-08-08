@@ -6,10 +6,8 @@ using Meta.XR;
 using Unity.Collections;
 using UnityEngine;
 
-/// <summary>
-/// OpenCV 없이 MRUK Passthrough Camera 프레임에서 문서 윤곽을 찾아 원근 보정한다.
-/// 스캔 버튼을 눌렀을 때만 CPU 처리를 수행한다.
-/// </summary>
+/// Camera에서 종이 찾아서 스캔하는거
+/// 근데 안됨...
 public class DocumentScanner : MonoBehaviour
 {
     [Header("Camera Source")]
