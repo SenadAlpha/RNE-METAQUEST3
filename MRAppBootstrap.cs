@@ -3,6 +3,7 @@ using Meta.XR;
 using Meta.XR.MRUtilityKit;
 using UnityEngine;
 
+/// 이게 뭐고..
 public class MRAppBootstrap : MonoBehaviour
 {
     [SerializeField] private SpatialAnchorManager anchorManager;
@@ -23,7 +24,6 @@ public class MRAppBootstrap : MonoBehaviour
             gameObject.AddComponent<MRPassthroughBootstrap>();
 
 #if UNITY_EDITOR
-        // Passthrough Camera Access is Android/Quest only. Disable in Editor to avoid spam.
         foreach (var cameraAccess in FindObjectsByType<PassthroughCameraAccess>(FindObjectsInactive.Include, FindObjectsSortMode.None))
         {
             cameraAccess.enabled = false;
