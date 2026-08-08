@@ -1,9 +1,7 @@
 using UnityEngine;
 using UnityEngine.Rendering;
 
-/// <summary>
-/// Loads URP Unlit materials from Resources so shaders are included in Android builds.
-/// </summary>
+/// shader 어쩌구
 public static class MRMaterials
 {
     static Material _baseUnlit;
